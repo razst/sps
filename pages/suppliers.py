@@ -70,7 +70,7 @@ def suppliers_page() -> None:
                     placeholder='כתובת אתר (לא חובה)',
                 ).props('outlined clearable type=url').classes('grow min-w-[180px]')
 
-                require_url_input = ui.switch('נדרשת כתובת למוצרים').classes(
+                require_url_input = ui.switch('נדרש קישור למוצר בכל הזמנה').classes(
                     'text-slate-200'
                 )
 

@@ -59,6 +59,8 @@ def add_shared_navigation(current_path: str) -> None:
                 for path, label in PAGES:
                     if path in ADMIN_ONLY_PATHS and not is_admin:
                         continue
+                    if path == '/admin' and is_admin:
+                        continue
                     ui.menu_item(
                         f'✓ {label}' if path == current_path else label,
                         on_click=partial(ui.navigate.to, path),

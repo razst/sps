@@ -53,7 +53,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     init_db([Worker, Project, Supplier, Order])
     app.add_static_files('/images', str(Path(__file__).resolve().parent / 'images'))
     ui.run(
-        reload=False,
+        reload=True,
         show=False,
         title='SPS',
         dark=True,

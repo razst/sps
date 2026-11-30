@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from datetime import datetime
 
 from nicegui import ui
 
@@ -209,6 +210,7 @@ def order_request_page() -> None:
                 url=url,
                 is_orgent=urgent_input.value,
                 status='מחכה לאישור',
+                order_date=datetime.now(),
             ).insert()
 
             product_input.value = ''

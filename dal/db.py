@@ -6,7 +6,7 @@ from functools import lru_cache
 @lru_cache()
 def get_db():    
     print("connecting to DB...")
-    client = MongoClient("mongodb+srv://u:p@cluster0.mzxtq.mongodb.net/")
+    client = MongoClient("mongodb+srv://raz:XXX@cluster0.mzxtq.mongodb.net/")
     print("connected to DB.")
     return client.SPS
 

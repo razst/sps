@@ -1,5 +1,6 @@
 from bunnet import Document
 from typing import Optional
+from datetime import datetime
 
 class Order(Document):
     project:str # this is the project name that the order belongs to
@@ -11,3 +12,4 @@ class Order(Document):
     url:Optional[str] # this is the url of the product that the order is for
     is_orgent:bool # this is a flag to indicate if the order is orgent
     status:str # can be "מחכה לאישור", "מחכה להזמנה", "הוזמן", "הגיע", "בוטל"
+    order_date:datetime # the local time when the order was added

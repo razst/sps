@@ -296,6 +296,9 @@ def orders_page() -> None:
                     or search_term in order.product_name.casefold()
                 )
             ]
+            filtered_orders.sort(
+                key=lambda order: order.order_date
+            )
             order_count.text = f'{len(filtered_orders)} מתוך {len(orders)} הזמנות'
             order_list.clear()
 
@@ -429,7 +432,7 @@ def orders_page() -> None:
                                 ).props('unelevated')
 
                     row_classes = 'order-row w-full items-start rounded-xl px-4 py-3'
-                    if order.is_orgent:
+                    if order.is_orgent and order.status != 'הגיע':
                         row_classes += ' urgent-order'
                     with ui.row().classes(row_classes):
                         ui.icon('shopping_cart').classes(
@@ -439,28 +442,31 @@ def orders_page() -> None:
                         ).on('click', edit_dialog.open)
 
                         with ui.column().classes('grow gap-1 min-w-0'):
-                            ui.label(order.product_name).classes(
-                                'text-base font-medium text-sky-300 cursor-pointer hover:underline'
-                            ).on('click', edit_dialog.open)
-                            ui.label(f'כמות: {order.amount}').classes(
-                                'text-sm text-slate-400'
-                            )
+                            with ui.row().classes('items-center gap-2'):
+                                ui.label(order.product_name).classes(
+                                    'text-base font-medium text-sky-300 cursor-pointer hover:underline'
+                                ).on('click', edit_dialog.open)
+                                ui.label(f'({order.amount})').classes(
+                                    'text-base text-slate-300'
+                                )
+                                ui.label(
+                                    STATUS_LABELS.get(order.status, order.status)
+                                ).classes(
+                                    f'text-sm {STATUS_CLASSES.get(order.status, "text-sky-300")}'
+                                )
+                                if order.is_orgent:
+                                    ui.label('דחוף').classes(
+                                        'rounded-full px-2 py-1 text-xs text-amber-300'
+                                    ).style('background: rgba(251, 191, 36, 0.10);')
                             ui.label(
                                 f'פרויקט: {order.project} · ספק: {order.supplier}'
                             ).classes('text-sm text-slate-400')
                             ui.label(f'מזמין: {order.worker}').classes(
                                 'text-sm text-slate-400'
                             )
-                            with ui.row().classes('items-center gap-2'):
-                                ui.label(
-                                    STATUS_LABELS.get(order.status, order.status)
-                                ).classes(
-                                    f'text-xs {STATUS_CLASSES.get(order.status, "text-sky-300")}'
-                                )
-                                if order.is_orgent:
-                                    ui.label('דחוף').classes(
-                                        'rounded-full px-2 py-1 text-xs text-amber-300'
-                                    ).style('background: rgba(251, 191, 36, 0.10);')
+                            ui.label(
+                                f'תאריך הזמנה: {order.order_date.strftime("%d/%m/%Y %H:%M")}'
+                            ).classes('text-sm text-slate-400')
                             if order.notes:
                                 ui.label(f'הערות: {order.notes}').classes(
                                     'text-sm text-slate-400 break-words'
