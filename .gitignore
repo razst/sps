@@ -4,3 +4,4 @@
 *.py[cod]
 log/
 *.log
+.nicegui/storage-user-28ed283f-89fd-4ab9-a28b-d70c3b13d9c5.json

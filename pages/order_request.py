@@ -1,7 +1,7 @@
 from urllib.parse import urlsplit
 from datetime import datetime
 
-from nicegui import ui
+from nicegui import app, ui
 
 from dal.order import Order
 from dal.project import Project
@@ -39,6 +39,21 @@ def order_request_page() -> None:
     projects_by_name = {project.id: project for project in projects}
     supplier_options = {supplier.id: supplier.id for supplier in suppliers}
     suppliers_by_name = {supplier.id: supplier for supplier in suppliers}
+    saved_dropdowns = app.storage.user.get('order_request_dropdowns', {})
+    if not isinstance(saved_dropdowns, dict):
+        saved_dropdowns = {}
+    saved_project = saved_dropdowns.get('project')
+    if not isinstance(saved_project, str) or saved_project not in project_options:
+        saved_project = None
+    saved_supplier = saved_dropdowns.get('supplier')
+    if (
+        not isinstance(saved_supplier, str)
+        or saved_supplier not in supplier_options
+    ):
+        saved_supplier = None
+    saved_worker = saved_dropdowns.get('worker')
+    if not isinstance(saved_worker, str) or saved_worker not in worker_options:
+        saved_worker = None
 
     with ui.column().classes(
         'order-request-shell w-full min-h-screen items-center justify-center px-3 py-6'
@@ -76,17 +91,27 @@ def order_request_page() -> None:
                 project_input = ui.select(
                     project_options,
                     label='פרויקט',
+                    value=saved_project,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
                 supplier_input = ui.select(
                     supplier_options,
                     label='ספק',
+                    value=saved_supplier,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
                 worker_input = ui.select(
                     worker_options,
                     label='מבקש ההזמנה',
+                    value=saved_worker,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
+
+            def save_dropdown_values(_event=None) -> None:
+                app.storage.user['order_request_dropdowns'] = {
+                    'project': project_input.value,
+                    'supplier': supplier_input.value,
+                    'worker': worker_input.value,
+                }
 
             def update_requester_from_project() -> None:
                 project = projects_by_name.get(project_input.value)
@@ -95,9 +120,14 @@ def order_request_page() -> None:
                         project.owner if project.owner in worker_options else None
                     )
 
+            def handle_project_change(_event=None) -> None:
+                update_requester_from_project()
+                save_dropdown_values()
+
             project_input.on_value_change(
-                lambda _: update_requester_from_project()
+                handle_project_change
             )
+            worker_input.on_value_change(save_dropdown_values)
 
             product_input = ui.input(
                 label='שם המוצר',
@@ -118,6 +148,11 @@ def order_request_page() -> None:
                 ).props('outlined clearable type=url').classes('grow min-w-[180px]')
 
                 urgent_input = ui.switch('הזמנה דחופה').classes('text-slate-200')
+
+            picture_url_input = ui.input(
+                label='קישור לתמונת המוצר (לא חובה)',
+                placeholder='https://example.com/product-image.jpg',
+            ).props('outlined clearable type=url').classes('w-full mb-4')
 
             url_requirement_label = ui.label().classes(
                 'mb-3 text-sm text-amber-300'
@@ -140,9 +175,11 @@ def order_request_page() -> None:
                         'יש להזין כתובת מלאה המתחילה ב-http:// או https://.'
                     )
 
-            supplier_input.on_value_change(
-                lambda _: update_url_requirement()
-            )
+            def handle_supplier_change(_event=None) -> None:
+                update_url_requirement()
+                save_dropdown_values()
+
+            supplier_input.on_value_change(handle_supplier_change)
             update_url_requirement()
 
             notes_input = ui.textarea(
@@ -150,23 +187,30 @@ def order_request_page() -> None:
                 placeholder='פרטים נוספים לבקשה',
             ).props('outlined').classes('w-full mb-5')
 
-            ui.button(
-                'שליחת בקשה',
-                icon='send',
-                on_click=lambda: submit_order_request(),
-            ).props('unelevated').classes(
-                'min-h-[44px] px-5'
-            ).style(
-                'background: linear-gradient(135deg, #38bdf8, #2563eb); '
-                'border-radius: 12px;'
-            )
+            with ui.row().classes('order-request-fields w-full gap-3 justify-end'):
+                ui.button(
+                    'שליחה והוספת בקשה נוספת',
+                    icon='add',
+                    on_click=lambda: submit_order_request(False),
+                ).props('outline').classes('min-h-[44px] px-5')
+                ui.button(
+                    'שליחה ומעבר לצפייה בהזמנות',
+                    icon='send',
+                    on_click=lambda: submit_order_request(True),
+                ).props('unelevated').classes(
+                    'min-h-[44px] px-5'
+                ).style(
+                    'background: linear-gradient(135deg, #38bdf8, #2563eb); '
+                    'border-radius: 12px;'
+                )
 
-        def submit_order_request() -> None:
+        def submit_order_request(go_to_orders: bool) -> None:
             project_name = project_input.value
             supplier_name = supplier_input.value
             worker_name = worker_input.value
             product_name = (product_input.value or '').strip()
             url = (url_input.value or '').strip() or None
+            picture_url = (picture_url_input.value or '').strip() or None
             notes = (notes_input.value or '').strip() or None
             amount_value = amount_input.value
 
@@ -199,6 +243,21 @@ def order_request_page() -> None:
                         type='warning',
                     )
                     return
+            if picture_url:
+                try:
+                    parsed_picture_url = urlsplit(picture_url)
+                except ValueError:
+                    parsed_picture_url = None
+                if (
+                    parsed_picture_url is None
+                    or parsed_picture_url.scheme not in {'http', 'https'}
+                    or not parsed_picture_url.netloc
+                ):
+                    ui.notify(
+                        'יש להזין קישור מלא לתמונה המתחיל ב-http:// או https://.',
+                        type='warning',
+                    )
+                    return
 
             Order(
                 project=project_name,
@@ -208,6 +267,7 @@ def order_request_page() -> None:
                 amount=int(amount_value),
                 notes=notes,
                 url=url,
+                picture_url=picture_url,
                 is_orgent=urgent_input.value,
                 status='מחכה לאישור',
                 order_date=datetime.now(),
@@ -216,7 +276,14 @@ def order_request_page() -> None:
             product_input.value = ''
             amount_input.value = 1
             url_input.value = ''
+            picture_url_input.value = ''
             notes_input.value = ''
             urgent_input.value = False
-            ui.notify('בקשת ההזמנה נשלחה בהצלחה.', type='positive')
-            ui.navigate.to('/orders')
+            if go_to_orders:
+                ui.notify('בקשת ההזמנה נשלחה בהצלחה.', type='positive')
+                ui.navigate.to('/orders')
+            else:
+                ui.notify(
+                    'הבקשה נשלחה בהצלחה. ניתן להזין בקשה נוספת.',
+                    type='positive',
+                )

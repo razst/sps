@@ -1,6 +1,9 @@
+from io import BytesIO
 import json
 from functools import partial
 from urllib.parse import quote, urlsplit
+from xml.etree import ElementTree
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from nicegui import app, ui
 
@@ -30,6 +33,154 @@ STATUS_CLASSES = {
     'מחכה להזמנה': 'text-red-400',
     'הוזמן': 'text-blue-400',
 }
+
+
+def create_orders_excel(orders) -> bytes:
+    spreadsheet_ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    office_rel_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    package_rel_ns = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    content_types_ns = 'http://schemas.openxmlformats.org/package/2006/content-types'
+    xml_ns = 'http://www.w3.org/XML/1998/namespace'
+
+    worksheet = ElementTree.Element(f'{{{spreadsheet_ns}}}worksheet')
+    sheet_data = ElementTree.SubElement(
+        worksheet,
+        f'{{{spreadsheet_ns}}}sheetData',
+    )
+    rows = [
+        ['מוצר', 'כמות', 'פרויקט', 'הערות'],
+        *[
+            [
+                order.product_name,
+                order.amount,
+                order.project,
+                order.notes or '',
+            ]
+            for order in orders
+        ],
+    ]
+    columns = ('A', 'B', 'C', 'D')
+    for row_number, values in enumerate(rows, start=1):
+        row = ElementTree.SubElement(
+            sheet_data,
+            f'{{{spreadsheet_ns}}}row',
+            {'r': str(row_number)},
+        )
+        for column, value in zip(columns, values):
+            cell = ElementTree.SubElement(
+                row,
+                f'{{{spreadsheet_ns}}}c',
+                {'r': f'{column}{row_number}'},
+            )
+            if isinstance(value, int):
+                ElementTree.SubElement(
+                    cell,
+                    f'{{{spreadsheet_ns}}}v',
+                ).text = str(value)
+            else:
+                cell.set('t', 'inlineStr')
+                inline_string = ElementTree.SubElement(
+                    cell,
+                    f'{{{spreadsheet_ns}}}is',
+                )
+                text = ElementTree.SubElement(
+                    inline_string,
+                    f'{{{spreadsheet_ns}}}t',
+                )
+                text.set(f'{{{xml_ns}}}space', 'preserve')
+                text.text = str(value)
+
+    workbook = ElementTree.Element(f'{{{spreadsheet_ns}}}workbook')
+    sheets = ElementTree.SubElement(workbook, f'{{{spreadsheet_ns}}}sheets')
+    ElementTree.SubElement(
+        sheets,
+        f'{{{spreadsheet_ns}}}sheet',
+        {
+            'name': 'הזמנות',
+            'sheetId': '1',
+            f'{{{office_rel_ns}}}id': 'rId1',
+        },
+    )
+
+    content_types = ElementTree.Element(f'{{{content_types_ns}}}Types')
+    ElementTree.SubElement(
+        content_types,
+        f'{{{content_types_ns}}}Default',
+        {
+            'Extension': 'rels',
+            'ContentType': 'application/vnd.openxmlformats-package.relationships+xml',
+        },
+    )
+    ElementTree.SubElement(
+        content_types,
+        f'{{{content_types_ns}}}Default',
+        {'Extension': 'xml', 'ContentType': 'application/xml'},
+    )
+    for part_name, content_type in (
+        (
+            '/xl/workbook.xml',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+        ),
+        (
+            '/xl/worksheets/sheet1.xml',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml',
+        ),
+    ):
+        ElementTree.SubElement(
+            content_types,
+            f'{{{content_types_ns}}}Override',
+            {'PartName': part_name, 'ContentType': content_type},
+        )
+
+    package_relationships = ElementTree.Element(
+        f'{{{package_rel_ns}}}Relationships'
+    )
+    ElementTree.SubElement(
+        package_relationships,
+        f'{{{package_rel_ns}}}Relationship',
+        {
+            'Id': 'rId1',
+            'Type': f'{office_rel_ns}/officeDocument',
+            'Target': 'xl/workbook.xml',
+        },
+    )
+    workbook_relationships = ElementTree.Element(
+        f'{{{package_rel_ns}}}Relationships'
+    )
+    ElementTree.SubElement(
+        workbook_relationships,
+        f'{{{package_rel_ns}}}Relationship',
+        {
+            'Id': 'rId1',
+            'Type': f'{office_rel_ns}/worksheet',
+            'Target': 'worksheets/sheet1.xml',
+        },
+    )
+
+    def serialize(element) -> bytes:
+        return ElementTree.tostring(
+            element,
+            encoding='utf-8',
+            xml_declaration=True,
+        )
+
+    output = BytesIO()
+    with ZipFile(output, 'w', ZIP_DEFLATED) as excel_file:
+        excel_file.writestr('[Content_Types].xml', serialize(content_types))
+        excel_file.writestr(
+            '_rels/.rels',
+            serialize(package_relationships),
+        )
+        excel_file.writestr('xl/workbook.xml', serialize(workbook))
+        excel_file.writestr(
+            'xl/_rels/workbook.xml.rels',
+            serialize(workbook_relationships),
+        )
+        excel_file.writestr(
+            'xl/worksheets/sheet1.xml',
+            serialize(worksheet),
+        )
+    return output.getvalue()
 
 
 @ui.page('/orders')
@@ -84,18 +235,58 @@ def orders_page() -> None:
     saved_filters = app.storage.user.get('order_filters', {})
     if not isinstance(saved_filters, dict):
         saved_filters = {}
-    saved_status = saved_filters.get('status', 'מחכה לאישור')
-    if saved_status is not None and saved_status not in status_options:
-        saved_status = 'מחכה לאישור'
-    saved_project = saved_filters.get('project')
-    if saved_project not in project_options:
-        saved_project = None
-    saved_supplier = saved_filters.get('supplier')
-    if saved_supplier not in supplier_options:
-        saved_supplier = None
-    saved_worker = saved_filters.get('worker')
-    if saved_worker not in worker_options:
-        saved_worker = None
+    def saved_filter_values(key, options, default=None):
+        value = saved_filters.get(key, default)
+        if value is None:
+            return []
+        values = value if isinstance(value, list) else [value]
+        return [
+            item
+            for item in values
+            if isinstance(item, str) and item in options
+        ]
+
+    saved_status = saved_filter_values(
+        'status',
+        status_options,
+        ['מחכה לאישור'],
+    )
+    if saved_filters.get('status') not in (None, []) and not saved_status:
+        saved_status = ['מחכה לאישור']
+    saved_project = saved_filter_values('project', project_options)
+    saved_supplier = saved_filter_values('supplier', supplier_options)
+    saved_worker = saved_filter_values('worker', worker_options)
+
+    def get_filtered_orders() -> list[Order]:
+        selected_status = status_filter.value
+        selected_project = project_filter.value
+        selected_supplier = supplier_filter.value
+        selected_worker = worker_filter.value
+        search_term = (product_search.value or '').strip().casefold()
+
+        filtered_orders = [
+            order
+            for order in orders
+            if (not selected_status or order.status in selected_status)
+            and (not selected_project or order.project in selected_project)
+            and (not selected_supplier or order.supplier in selected_supplier)
+            and (not selected_worker or order.worker in selected_worker)
+            and (
+                not search_term
+                or search_term in order.product_name.casefold()
+            )
+        ]
+        filtered_orders.sort(key=lambda order: order.order_date)
+        return filtered_orders
+
+    def export_filtered_orders() -> None:
+        ui.download(
+            create_orders_excel(get_filtered_orders()),
+            'orders.xlsx',
+            media_type=(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            ),
+        )
 
     with ui.column().classes(
         'orders-shell w-full min-h-screen items-center justify-center px-3 py-6'
@@ -118,33 +309,43 @@ def orders_page() -> None:
                             'text-sm text-slate-400'
                         )
 
-                order_count = ui.label('0 הזמנות').classes(
-                    'rounded-full px-3 py-1 text-sm text-sky-300'
-                ).style('background: rgba(56, 189, 248, 0.10);')
+                with ui.row().classes('items-center gap-2'):
+                    order_count = ui.label('0 הזמנות').classes(
+                        'rounded-full px-3 py-1 text-sm text-sky-300'
+                    ).style('background: rgba(56, 189, 248, 0.10);')
+                    ui.button(
+                        'ייצוא ל-Excel',
+                        icon='download',
+                        on_click=export_filtered_orders,
+                    ).props('outline')
 
             with ui.row().classes('order-filters w-full flex-wrap gap-3 mb-4'):
                 status_filter = ui.select(
                     status_options,
                     label='סטטוס',
                     value=saved_status,
+                    multiple=True,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
                 project_filter = ui.select(
                     project_options,
                     label='פרויקט',
                     value=saved_project,
+                    multiple=True,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
                 supplier_filter = ui.select(
                     supplier_options,
                     label='ספק',
                     value=saved_supplier,
+                    multiple=True,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
                 worker_filter = ui.select(
                     worker_options,
                     label='מזמין',
                     value=saved_worker,
+                    multiple=True,
                 ).props('outlined clearable').classes('grow min-w-[180px]')
 
             product_search = ui.input(
@@ -203,6 +404,7 @@ def orders_page() -> None:
             product_input,
             amount_input,
             url_input,
+            picture_url_input,
             urgent_input,
             notes_input,
             status_input,
@@ -212,6 +414,7 @@ def orders_page() -> None:
             worker_name = worker_input.value
             product_name = (product_input.value or '').strip()
             url = (url_input.value or '').strip() or None
+            picture_url = (picture_url_input.value or '').strip() or None
             notes = (notes_input.value or '').strip() or None
             amount_value = amount_input.value
             status = status_input.value
@@ -248,6 +451,21 @@ def orders_page() -> None:
                         type='warning',
                     )
                     return
+            if picture_url:
+                try:
+                    parsed_picture_url = urlsplit(picture_url)
+                except ValueError:
+                    parsed_picture_url = None
+                if (
+                    parsed_picture_url is None
+                    or parsed_picture_url.scheme not in {'http', 'https'}
+                    or not parsed_picture_url.netloc
+                ):
+                    ui.notify(
+                        'יש להזין קישור מלא לתמונה המתחיל ב-http:// או https://.',
+                        type='warning',
+                    )
+                    return
 
             order.project = project_name
             order.supplier = supplier_name
@@ -255,6 +473,7 @@ def orders_page() -> None:
             order.product_name = product_name
             order.amount = int(amount_value)
             order.url = url
+            order.picture_url = picture_url
             order.notes = notes
             order.is_orgent = urgent_input.value
             order.status = status
@@ -278,27 +497,7 @@ def orders_page() -> None:
             refresh_orders()
 
         def refresh_orders() -> None:
-            selected_status = status_filter.value
-            selected_project = project_filter.value
-            selected_supplier = supplier_filter.value
-            selected_worker = worker_filter.value
-            search_term = (product_search.value or '').strip().casefold()
-
-            filtered_orders = [
-                order
-                for order in orders
-                if (not selected_status or order.status == selected_status)
-                and (not selected_project or order.project == selected_project)
-                and (not selected_supplier or order.supplier == selected_supplier)
-                and (not selected_worker or order.worker == selected_worker)
-                and (
-                    not search_term
-                    or search_term in order.product_name.casefold()
-                )
-            ]
-            filtered_orders.sort(
-                key=lambda order: order.order_date
-            )
+            filtered_orders = get_filtered_orders()
             order_count.text = f'{len(filtered_orders)} מתוך {len(orders)} הזמנות'
             order_list.clear()
 
@@ -382,6 +581,14 @@ def orders_page() -> None:
                                 edit_product_link,
                             )
 
+                            edit_picture_url_input = ui.input(
+                                label='קישור לתמונת המוצר (לא חובה)',
+                                value=order.picture_url or '',
+                                placeholder='https://example.com/product-image.jpg',
+                            ).props(
+                                'outlined clearable type=url'
+                            ).classes('w-full mt-2')
+
                             edit_url_requirement = ui.label().classes(
                                 'text-sm text-amber-300'
                             )
@@ -425,6 +632,7 @@ def orders_page() -> None:
                                         edit_product_input,
                                         edit_amount_input,
                                         edit_url_input,
+                                        edit_picture_url_input,
                                         edit_urgent_input,
                                         edit_notes_input,
                                         edit_status_input,
@@ -461,6 +669,17 @@ def orders_page() -> None:
                             ui.label(
                                 f'פרויקט: {order.project} · ספק: {order.supplier}'
                             ).classes('text-sm text-slate-400')
+                            if order.picture_url:
+                                parsed_picture_url = urlsplit(order.picture_url)
+                                if (
+                                    parsed_picture_url.scheme in {'http', 'https'}
+                                    and parsed_picture_url.netloc
+                                ):
+                                    ui.link(
+                                        'קישור לתמונת המוצר',
+                                        order.picture_url,
+                                        new_tab=True,
+                                    ).classes('text-sm text-sky-400')
                             ui.label(f'מזמין: {order.worker}').classes(
                                 'text-sm text-slate-400'
                             )
